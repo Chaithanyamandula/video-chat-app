@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Video Chat App</title>
+    <script src="/socket.io/socket.io.js"></script>
+    <style>
+        body {
+            font-family: 'Arial', sans-serif;
+            margin: 0;
+            padding: 20px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            color: white;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            text-align: center;
+        }
+
+        h1 {
+            font-size: 2.5rem;
+            margin-bottom: 30px;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.3);
+        }
+
+        .controls {
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(10px);
+            border-radius: 20px;
+            padding: 30px;
+            margin-bottom: 30px;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.1);
+        }
+
+        .form-group {
+            margin-bottom: 20px;
+        }
+
+        input[type="text"] {
+            padding: 12px 20px;
+            font-size: 16px;
+            border: none;
+            border-radius: 25px;
+            width: 200px;
+            text-align: center;
+            background: rgba(255, 255, 255, 0.9);
+            color: #333;
+            outline: none;
+        }
+
+        button {
+            background: linear-gradient(45deg, #ff6b6b, #ee5a24);
+            color: white;
+            border: none;
+            padding: 12px 30px;
+            font-size: 16px;
+            border-radius: 25px;
+            cursor: pointer;
+            margin: 10px;
+            transition: all 0.3s ease;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.2);
+        }
+
+        button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 6px 20px rgba(0,0,0,0.3);
+        }
+
+        button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        .room-info {
+            background: rgba(255, 255, 255, 0.15);
+            padding: 20px;
+            border-radius: 15px;
+            margin: 20px 0;
+            font-size: 18px;
+        }
+
+        .status {
+            padding: 15px;
+            margin: 10px 0;
+            border-radius: 10px;
+            font-weight: bold;
+        }
+
+        .status.success {
+            background: rgba(76, 175, 80, 0.8);
+        }
+
+        .status.error {
+            background: rgba(244, 67, 54, 0.8);
+        }
+
+        .status.info {
+            background: rgba(33, 150, 243, 0.8);
+        }
+
+        .video-container {
+            display: flex;
+            gap: 20px;
+            justify-content: center;
+            margin-top: 30px;
+            flex-wrap: wrap;
+        }
+
+        .video-wrapper {
+            position: relative;
+            background: rgba(0, 0, 0, 0.8);
+            border-radius: 15px;
+            overflow: hidden;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+        }
+
+        video {
+            width: 400px;
+            height: 300px;
+            object-fit: cover;
+            display: block;
+        }
+
+        .video-label {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            background: rgba(0, 0, 0, 0.7);
+            color: white;
+            padding: 5px 10px;
+            border-radius: 5px;
+            font-size: 14px;
+        }
+
+        .hidden {
+            display: none;
+        }
+
+        @media (max-width: 768px) {
+            video {
+                width: 300px;
+                height: 225px;
+            }
+            
+            .video-container {
+                flex-direction: column;
+                align-items: center;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🎥 Video Chat App</h1>
+        
+        <div class="controls">
+            <div id="initial-controls">
+                <div class="form-group">
+                    <button id="create-room-btn" onclick="createRoom()">Create Room</button>
+                </div>
+                
+                <div class="form-group">
+                    <input type="text" id="room-code-input" placeholder="Enter Room Code" maxlength="6">
+                    <button id="join-room-btn" onclick="joinRoom()">Join Room</button>
+                </div>
+            </div>
+
+            <div id="room-controls" class="hidden">
+                <div class="room-info">
+                    <div id="room-info-text"></div>
+                </div>
+                <button id="start-video-btn" onclick="startVideo()" class="hidden">Start Video</button>
+                <button id="end-call-btn" onclick="endCall()" class="hidden">End Call</button>
+            </div>
+        </div>
+
+        <div id="status"></div>
+
+        <div class="video-container">
+            <div class="video-wrapper hidden" id="local-video-wrapper">
+                <video id="local-video" autoplay muted playsinline></video>
+                <div class="video-label">You</div>
+            </div>
+            
+            <div class="video-wrapper hidden" id="remote-video-wrapper">
+                <video id="remote-video" autoplay playsinline></video>
+                <div class="video-label">Remote User</div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const socket = io();
+        let localStream;
+        let remoteStream;
+        let peerConnection;
+        let currentRoom = null;
+        let isHost = false;
+
+        // WebRTC configuration
+        const configuration = {
+            iceServers: [
+                { urls: 'stun:stun.l.google.com:19302' },
+                { urls: 'stun:stun1.l.google.com:19302' }
+            ]
+        };
+
+        // DOM elements
+        const statusDiv = document.getElementById('status');
+        const localVideo = document.getElementById('local-video');
+        const remoteVideo = document.getElementById('remote-video');
+        const localVideoWrapper = document.getElementById('local-video-wrapper');
+        const remoteVideoWrapper = document.getElementById('remote-video-wrapper');
+        const initialControls = document.getElementById('initial-controls');
+        const roomControls = document.getElementById('room-controls');
+        const roomInfoText = document.getElementById('room-info-text');
+        const startVideoBtn = document.getElementById('start-video-btn');
+        const endCallBtn = document.getElementById('end-call-btn');
+
+        // Socket event listeners
+        socket.on('room-created', ({ roomCode }) => {
+            currentRoom = roomCode;
+            isHost = true;
+            showStatus(`Room created! Room code: ${roomCode}`, 'success');
+            roomInfoText.innerHTML = `Room Code: <strong>${roomCode}</strong><br>Waiting for guest to join...`;
+            showRoomControls();
+        });
+
+        socket.on('room-joined', ({ roomCode }) => {
+            currentRoom = roomCode;
+            isHost = false;
+            showStatus('Successfully joined room!', 'success');
+            roomInfoText.innerHTML = `Joined Room: <strong>${roomCode}</strong><br>Connected to host`;
+            showRoomControls();
+            startVideoBtn.classList.remove('hidden');
+        });
+
+        socket.on('room-error', ({ message }) => {
+            showStatus(`Error: ${message}`, 'error');
+        });
+
+        socket.on('peer-joined', () => {
+            showStatus('Guest joined the room!', 'success');
+            roomInfoText.innerHTML = `Room Code: <strong>${currentRoom}</strong><br>Guest connected`;
+            startVideoBtn.classList.remove('hidden');
+        });
+
+        socket.on('peer-ready', () => {
+            showStatus('Peer is ready for video call', 'info');
+        });
+
+        socket.on('start-call', async () => {
+            if (isHost) {
+                await createOffer();
+            }
+        });
+
+        socket.on('offer', async ({ offer }) => {
+            if (!isHost) {
+                await handleOffer(offer);
+            }
+        });
+
+        socket.on('answer', async ({ answer }) => {
+            if (isHost) {
+                await handleAnswer(answer);
+            }
+        });
+
+        socket.on('ice-candidate', ({ candidate }) => {
+            handleIceCandidate(candidate);
+        });
+
+        socket.on('peer-disconnected', () => {
+            showStatus('Peer disconnected', 'error');
+            endCall();
+        });
+
+        // Functions
+        function createRoom() {
+            socket.emit('create-room');
+        }
+
+        function joinRoom() {
+            const roomCode = document.getElementById('room-code-input').value.trim().toUpperCase();
+            if (!roomCode) {
+                showStatus('Please enter a room code', 'error');
+                return;
+            }
+            socket.emit('join-room', { roomCode });
+        }
+
+        function showRoomControls() {
+            initialControls.classList.add('hidden');
+            roomControls.classList.remove('hidden');
+        }
+
+        function showStatus(message, type = 'info') {
+            statusDiv.innerHTML = `<div class="status ${type}">${message}</div>`;
+        }
+
+        async function startVideo() {
+            try {
+                localStream = await navigator.mediaDevices.getUserMedia({
+                    video: true,
+                    audio: true
+                });
+
+                localVideo.srcObject = localStream;
+                localVideoWrapper.classList.remove('hidden');
+                
+                setupPeerConnection();
+                socket.emit('ready');
+                
+                startVideoBtn.classList.add('hidden');
+                endCallBtn.classList.remove('hidden');
+                
+                showStatus('Video started. Waiting for connection...', 'info');
+            } catch (error) {
+                showStatus('Error accessing camera/microphone: ' + error.message, 'error');
+            }
+        }
+
+        function setupPeerConnection() {
+            peerConnection = new RTCPeerConnection(configuration);
+
+            // Add local stream to peer connection
+            localStream.getTracks().forEach(track => {
+                peerConnection.addTrack(track, localStream);
+            });
+
+            // Handle remote stream
+            peerConnection.ontrack = (event) => {
+                remoteStream = event.streams[0];
+                remoteVideo.srcObject = remoteStream;
+                remoteVideoWrapper.classList.remove('hidden');
+                showStatus('Video call connected!', 'success');
+            };
+
+            // Handle ICE candidates
+            peerConnection.onicecandidate = (event) => {
+                if (event.candidate) {
+                    socket.emit('ice-candidate', { candidate: event.candidate });
+                }
+            };
+
+            // Handle connection state changes
+            peerConnection.onconnectionstatechange = () => {
+                console.log('Connection state:', peerConnection.connectionState);
+                if (peerConnection.connectionState === 'disconnected') {
+                    showStatus('Connection lost', 'error');
+                }
+            };
+        }
+
+        async function createOffer() {
+            try {
+                const offer = await peerConnection.createOffer();
+                await peerConnection.setLocalDescription(offer);
+                socket.emit('offer', { offer });
+            } catch (error) {
+                console.error('Error creating offer:', error);
+            }
+        }
+
+        async function handleOffer(offer) {
+            try {
+                await peerConnection.setRemoteDescription(offer);
+                const answer = await peerConnection.createAnswer();
+                await peerConnection.setLocalDescription(answer);
+                socket.emit('answer', { answer });
+            } catch (error) {
+                console.error('Error handling offer:', error);
+            }
+        }
+
+        async function handleAnswer(answer) {
+            try {
+                await peerConnection.setRemoteDescription(answer);
+            } catch (error) {
+                console.error('Error handling answer:', error);
+            }
+        }
+
+        function handleIceCandidate(candidate) {
+            if (peerConnection) {
+                peerConnection.addIceCandidate(candidate).catch(console.error);
+            }
+        }
+
+        function endCall() {
+            if (localStream) {
+                localStream.getTracks().forEach(track => track.stop());
+                localStream = null;
+            }
+
+            if (peerConnection) {
+                peerConnection.close();
+                peerConnection = null;
+            }
+
+            localVideo.srcObject = null;
+            remoteVideo.srcObject = null;
+            localVideoWrapper.classList.add('hidden');
+            remoteVideoWrapper.classList.add('hidden');
+
+            startVideoBtn.classList.remove('hidden');
+            endCallBtn.classList.add('hidden');
+
+            showStatus('Call ended', 'info');
+        }
+
+        // Handle Enter key for room code input
+        document.getElementById('room-code-input').addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                joinRoom();
+            }
+        });
+
+        // Handle page unload
+        window.addEventListener('beforeunload', () => {
+            endCall();
+        });
+    </script>
+</body>
+</html>
